@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Package fetcher:** Tar extraction no longer requires Python 3.12 `filter=` (broken on 3.8–3.11). Zip and tar members that escape the extract directory are rejected with a path-relative check, not an unsafe string prefix.
+
 ## [3.0.1] - 2026-05-16
 
 ### Production Release — Unified EmbeddedOS-org v3.0.1

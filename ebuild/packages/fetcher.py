@@ -101,6 +101,43 @@ class PackageFetcher:
                 f"  actual:   {actual}"
             )
 
+    @staticmethod
+    def _is_within_directory(path: Path, directory: Path) -> bool:
+        """Return True if *path* resolves inside *directory*.
+
+        Uses Path.relative_to rather than a string prefix check so that
+        ``/tmp/foobar`` is not treated as inside ``/tmp/foo``.
+        """
+        try:
+            path.resolve().relative_to(directory.resolve())
+            return True
+        except ValueError:
+            return False
+
+    def _assert_safe_member(self, member: str, extract_to: Path) -> None:
+        """Reject archive members that would extract outside *extract_to*."""
+        dest = extract_to.resolve()
+        candidate = Path(member)
+        if candidate.is_absolute() or not self._is_within_directory(
+            dest / member, dest
+        ):
+            raise FetchError(f"Archive path traversal detected: {member}")
+
+    def _extract_tar(self, archive_path: Path, extract_to: Path, mode: str) -> None:
+        """Extract a tar archive with a data filter when the runtime supports it.
+
+        ``filter=`` was added in Python 3.12. CI and ``requires-python``
+        include 3.8–3.11, so older interpreters fall back to a manual
+        path-safety walk that still rejects tar-slip members.
+        """
+        with tarfile.open(archive_path, mode) as tar:
+            for member in tar.getmembers():
+                self._assert_safe_member(member.name, extract_to)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(extract_to, filter="data")
+            else:
+                tar.extractall(extract_to)
+
     def _extract(self, archive_path: Path, extract_to: Path) -> None:
         """Extract a tar.gz, tar.bz2, tar.xz, or .zip archive."""
         extract_to.mkdir(parents=True, exist_ok=True)
@@ -108,26 +145,20 @@ class PackageFetcher:
         name = archive_path.name.lower()
         try:
             if name.endswith((".tar.gz", ".tgz")):
-                with tarfile.open(archive_path, "r:gz") as tar:
-                    tar.extractall(extract_to, filter="data")
+                self._extract_tar(archive_path, extract_to, "r:gz")
             elif name.endswith((".tar.bz2", ".tbz2")):
-                with tarfile.open(archive_path, "r:bz2") as tar:
-                    tar.extractall(extract_to, filter="data")
+                self._extract_tar(archive_path, extract_to, "r:bz2")
             elif name.endswith((".tar.xz", ".txz")):
-                with tarfile.open(archive_path, "r:xz") as tar:
-                    tar.extractall(extract_to, filter="data")
+                self._extract_tar(archive_path, extract_to, "r:xz")
             elif name.endswith(".zip"):
                 with zipfile.ZipFile(archive_path, "r") as zf:
                     for member in zf.namelist():
-                        member_path = Path(extract_to) / member
-                        resolved = member_path.resolve()
-                        if not str(resolved).startswith(str(Path(extract_to).resolve())):
-                            raise FetchError(
-                                f"Zip path traversal detected: {member}"
-                            )
+                        self._assert_safe_member(member, extract_to)
                     zf.extractall(extract_to)
             else:
                 raise FetchError(f"Unsupported archive format: {archive_path.name}")
+        except FetchError:
+            raise
         except (tarfile.TarError, zipfile.BadZipFile) as e:
             raise FetchError(f"Failed to extract {archive_path.name}: {e}")
 
